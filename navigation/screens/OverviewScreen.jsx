@@ -11,17 +11,20 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@react-native-vector-icons/ionicons';
 import { dbService } from '../../database/functions/DatabaseConnect';
 import { csvService } from '../../services/csvService';
-import getProductsFromList from '../../lists/functions/GetProductsFromList';
 import setImage from '../../lists/functions/GetProductImage';
+import { formatPrice, parsePrice } from '../../lists/functions/PriceUtils';
 import { colors } from '../../variables/theme';
 
 // Memoized List Row
-const ListRow = React.memo(({ item, isCurrent, onSelect, onBrowse }) => {
-  const parsedProducts = useMemo(() => getProductsFromList(item.products), [item.products]);
-  const productCount = parsedProducts.length;
+const ListRow = React.memo(({ item, catalogProducts, isCurrent, onSelect, onBrowse }) => {
+  const cartEstimate = useMemo(
+    () => dbService.estimateListCart(item.products, catalogProducts),
+    [item.products, catalogProducts]
+  );
+  const productCount = cartEstimate.totalCount;
 
   return (
     <View style={[styles.item, isCurrent && styles.itemCurrent]}>
@@ -43,13 +46,14 @@ const ListRow = React.memo(({ item, isCurrent, onSelect, onBrowse }) => {
           </View>
           <Text style={styles.subtitle}>
             {item.createdAt} • {productCount} {productCount > 1 ? "items" : "item"}
+            {productCount > 0 ? ` • Est. ${formatPrice(cartEstimate.total)}` : ""}
           </Text>
         </View>
       </TouchableOpacity>
 
       <TouchableOpacity
         style={styles.btnBrowseList}
-        onPress={() => onBrowse(item, parsedProducts)}
+        onPress={() => onBrowse(item, cartEstimate)}
         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
       >
         <Ionicons
@@ -64,6 +68,7 @@ const ListRow = React.memo(({ item, isCurrent, onSelect, onBrowse }) => {
 
 // Memoized Modal Product Row
 const ModalProductRow = React.memo(({ item }) => {
+  const price = parsePrice(item.averagePrice);
   return (
     <View style={styles.modalProductItem}>
       <Image style={styles.productImg} source={setImage(item.type)} />
@@ -75,22 +80,29 @@ const ModalProductRow = React.memo(({ item }) => {
           {item.type}
         </Text>
       </View>
+      {price > 0 && (
+        <Text style={styles.modalProductPrice}>{formatPrice(price)}</Text>
+      )}
     </View>
   );
 });
 
 export default function OverviewScreen({ navigation }) {
   const [lists, setLists] = useState([]);
+  const [catalogProducts, setCatalogProducts] = useState([]);
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedList, setSelectedList] = useState(null);
   const [modalProducts, setModalProducts] = useState([]);
+  const [modalEstimate, setModalEstimate] = useState({ total: 0, pricedCount: 0, totalCount: 0 });
   const [isProcessingCSV, setIsProcessingCSV] = useState(false);
 
-  // Load lists from DB
+  // Load lists and catalog prices from DB
   const loadLists = useCallback(() => {
     try {
       const allLists = dbService.getAllLists();
+      const allProducts = dbService.getProducts();
       setLists(allLists);
+      setCatalogProducts(allProducts);
     } catch (err) {
       console.error("OverviewScreen loadLists error:", err);
     }
@@ -135,13 +147,18 @@ export default function OverviewScreen({ navigation }) {
   }, [handleSwitchList]);
 
   // Browse list products in modal
-  const handleBrowseList = useCallback((item, productsArr) => {
-    if (!productsArr || productsArr.length === 0) {
+  const handleBrowseList = useCallback((item, cartEstimate) => {
+    if (!cartEstimate || !cartEstimate.items || cartEstimate.items.length === 0) {
       Alert.alert("Empty List", `"${item.listName}" does not contain any products yet.`);
       return;
     }
     setSelectedList(item);
-    setModalProducts(productsArr);
+    setModalProducts(cartEstimate.items);
+    setModalEstimate({
+      total: cartEstimate.total,
+      pricedCount: cartEstimate.pricedCount,
+      totalCount: cartEstimate.totalCount,
+    });
     setModalVisible(true);
   }, []);
 
@@ -173,6 +190,44 @@ export default function OverviewScreen({ navigation }) {
         Alert.alert("No Items", "The active list has no items to export.");
       } else {
         Alert.alert("Export Error", "Failed to export active list to CSV.");
+      }
+    } finally {
+      setIsProcessingCSV(false);
+    }
+  };
+
+  // CSV Export: All Saved Lists History
+  const handleExportHistory = async () => {
+    try {
+      setIsProcessingCSV(true);
+      const res = await csvService.exportListsHistory();
+      Alert.alert(
+        "Export Successful",
+        `Exported ${res.listCount} list${res.listCount > 1 ? 's' : ''} (${res.itemCount} item${res.itemCount > 1 ? 's' : ''}) to CSV.`
+      );
+    } catch (err) {
+      if (err.message === 'NO_LISTS') {
+        Alert.alert("No History", "There are no saved shopping lists to export.");
+      } else {
+        Alert.alert("Export Error", "Failed to export shopping lists history to CSV.");
+      }
+    } finally {
+      setIsProcessingCSV(false);
+    }
+  };
+
+  // CSV Export: Selected Saved List from Modal
+  const handleExportSelectedList = async () => {
+    if (!selectedList) return;
+    try {
+      setIsProcessingCSV(true);
+      const count = await csvService.exportSavedList(selectedList);
+      Alert.alert("Export Successful", `Exported ${count} items from "${selectedList.listName}" to CSV.`);
+    } catch (err) {
+      if (err.message === 'EMPTY_LIST') {
+        Alert.alert("No Items", "This list has no items to export.");
+      } else {
+        Alert.alert("Export Error", "Failed to export this list to CSV.");
       }
     } finally {
       setIsProcessingCSV(false);
@@ -258,12 +313,13 @@ export default function OverviewScreen({ navigation }) {
     ({ item }) => (
       <ListRow
         item={item}
+        catalogProducts={catalogProducts}
         isCurrent={item.currentList === 1}
         onSelect={confirmSetCurrentList}
         onBrowse={handleBrowseList}
       />
     ),
-    [confirmSetCurrentList, handleBrowseList]
+    [catalogProducts, confirmSetCurrentList, handleBrowseList]
   );
 
   const renderModalProduct = useCallback(
@@ -327,6 +383,17 @@ export default function OverviewScreen({ navigation }) {
               <Ionicons name="share-outline" size={15} color="#ffffff" style={styles.btnIcon} />
               <Text style={styles.csvBtnText}>Export List</Text>
             </TouchableOpacity>
+          </View>
+          <View style={[styles.csvButtonContainer, styles.csvButtonRowSecond]}>
+            <TouchableOpacity
+              style={[styles.csvBtn, styles.csvHistoryBtn]}
+              onPress={handleExportHistory}
+              disabled={isProcessingCSV}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="time-outline" size={15} color="#ffffff" style={styles.btnIcon} />
+              <Text style={styles.csvBtnText}>Export History</Text>
+            </TouchableOpacity>
 
             <TouchableOpacity
               style={[styles.csvBtn, styles.csvImportBtn]}
@@ -382,9 +449,20 @@ export default function OverviewScreen({ navigation }) {
                 {selectedList?.listName}
               </Text>
               <Text style={styles.modalSubtitle}>
-                {modalProducts.length} {modalProducts.length > 1 ? "products" : "product"}
+                {modalProducts.length} {modalProducts.length > 1 ? "products" : "product"} • Est. {formatPrice(modalEstimate.total)}
+                {modalEstimate.pricedCount < modalEstimate.totalCount
+                  ? ` (${modalEstimate.pricedCount}/${modalEstimate.totalCount} priced)`
+                  : ""}
               </Text>
             </View>
+            <TouchableOpacity
+              style={styles.modalExportBtn}
+              onPress={handleExportSelectedList}
+              disabled={isProcessingCSV}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Ionicons name="share-outline" size={22} color={colors.primary} />
+            </TouchableOpacity>
             <TouchableOpacity
               style={styles.closeBtn}
               onPress={() => setModalVisible(false)}
@@ -536,6 +614,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
   },
+  csvButtonRowSecond: {
+    marginTop: 8,
+  },
   csvBtn: {
     flex: 1,
     flexDirection: 'row',
@@ -544,6 +625,9 @@ const styles = StyleSheet.create({
     height: 38,
     backgroundColor: colors.primary,
     borderRadius: 8,
+  },
+  csvHistoryBtn: {
+    backgroundColor: colors.primaryDark,
   },
   csvImportBtn: {
     backgroundColor: '#0ea5e9',
@@ -618,6 +702,10 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginTop: 2,
   },
+  modalExportBtn: {
+    padding: 6,
+    marginRight: 8,
+  },
   closeBtn: {
     padding: 6,
   },
@@ -653,5 +741,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     marginTop: 2,
+  },
+  modalProductPrice: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.primaryDark,
+    marginLeft: 8,
   },
 });

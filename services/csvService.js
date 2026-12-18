@@ -1,8 +1,6 @@
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
-import * as DocumentPicker from 'expo-document-picker';
-import { Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import { dbService } from '../database/functions/DatabaseConnect';
+import { parsePrice } from '../lists/functions/PriceUtils';
 
 /**
  * Escapes a single CSV value according to RFC 4180
@@ -73,22 +71,26 @@ async function shareOrDownloadFile(fileName, content, mimeType = 'text/csv') {
     return true;
   }
 
-  const fileUri = `${FileSystem.cacheDirectory}${fileName}`;
-  await FileSystem.writeAsStringAsync(fileUri, content, {
-    encoding: FileSystem.EncodingType.UTF8,
-  });
-
-  const isAvailable = await Sharing.isAvailableAsync();
-  if (isAvailable) {
-    await Sharing.shareAsync(fileUri, {
-      mimeType,
-      dialogTitle: `Export ${fileName}`,
-      UTI: 'public.comma-separated-values-text',
-    });
-    return true;
-  } else {
-    throw new Error('Sharing is not available on this device');
+  const localFileShare = NativeModules.LocalFileShare;
+  if (!localFileShare) {
+    throw new Error('LocalFileShare native module is not available');
   }
+
+  return localFileShare.shareCsvFile(fileName, content, mimeType);
+}
+
+function buildSingleListCSV(items) {
+  const headers = ['name', 'category', 'averagePrice'];
+  const rows = items.map((item) => [
+    escapeCSV(item.name),
+    escapeCSV(item.type),
+    parsePrice(item.averagePrice).toFixed(2),
+  ]);
+  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+}
+
+function sanitizeFileNamePart(name, fallback = 'list') {
+  return name ? name.replace(/[^a-zA-Z0-9_-]/g, '_') : fallback;
 }
 
 export const csvService = {
@@ -101,11 +103,12 @@ export const csvService = {
       throw new Error('NO_PRODUCTS');
     }
 
-    const headers = ['id', 'name', 'type', 'inCurrentList', 'lastOrder', 'numOrdered'];
+    const headers = ['id', 'name', 'type', 'averagePrice', 'inCurrentList', 'lastOrder', 'numOrdered'];
     const rows = products.map((p) => [
       p.id,
       escapeCSV(p.name),
       escapeCSV(p.type),
+      parsePrice(p.averagePrice).toFixed(2),
       p.inCurrentList,
       escapeCSV(p.lastOrder),
       p.numOrdered,
@@ -128,37 +131,100 @@ export const csvService = {
       throw new Error('EMPTY_LIST');
     }
 
-    const headers = ['name', 'category'];
-    const rows = items.map((item) => [escapeCSV(item.name), escapeCSV(item.type)]);
-
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const listName = list?.listName ? list.listName.replace(/[^a-zA-Z0-9_-]/g, '_') : 'list';
+    const csvContent = buildSingleListCSV(items);
+    const listName = sanitizeFileNamePart(list?.listName);
     const timestamp = new Date().toISOString().slice(0, 10);
     await shareOrDownloadFile(`shopping_${listName}_${timestamp}.csv`, csvContent);
     return items.length;
   },
 
   /**
+   * Export a specific saved list to CSV
+   */
+  async exportSavedList(list) {
+    const items = dbService.enrichListProducts(list?.products);
+    if (!items || items.length === 0) {
+      throw new Error('EMPTY_LIST');
+    }
+
+    const csvContent = buildSingleListCSV(items);
+    const listName = sanitizeFileNamePart(list?.listName);
+    const timestamp = new Date().toISOString().slice(0, 10);
+    await shareOrDownloadFile(`shopping_${listName}_${timestamp}.csv`, csvContent);
+    return items.length;
+  },
+
+  /**
+   * Export all saved shopping lists history to CSV
+   */
+  async exportListsHistory() {
+    const lists = dbService.getAllLists();
+    if (!lists || lists.length === 0) {
+      throw new Error('NO_LISTS');
+    }
+
+    const catalogProducts = dbService.getProducts();
+    const headers = ['listId', 'listName', 'createdAt', 'isActive', 'productName', 'category', 'averagePrice'];
+    const rows = [];
+    let itemCount = 0;
+
+    lists.forEach((list) => {
+      const items = dbService.enrichListProducts(list.products, catalogProducts);
+      const isActive = list.currentList === 1 ? 1 : 0;
+
+      if (items.length === 0) {
+        rows.push([
+          list.id,
+          escapeCSV(list.listName),
+          escapeCSV(list.createdAt),
+          isActive,
+          '',
+          '',
+          '',
+        ]);
+      } else {
+        items.forEach((item) => {
+          itemCount++;
+          rows.push([
+            list.id,
+            escapeCSV(list.listName),
+            escapeCSV(list.createdAt),
+            isActive,
+            escapeCSV(item.name),
+            escapeCSV(item.type),
+            parsePrice(item.averagePrice).toFixed(2),
+          ]);
+        });
+      }
+    });
+
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const timestamp = new Date().toISOString().slice(0, 10);
+    await shareOrDownloadFile(`shopping_history_${timestamp}.csv`, csvContent);
+    return {
+      listCount: lists.length,
+      itemCount,
+    };
+  },
+
+  /**
    * Import products from user-picked CSV file
    */
   async importProducts() {
-    const pickerResult = await DocumentPicker.getDocumentAsync({
-      type: ['text/csv', 'text/comma-separated-values', 'text/plain', '*/*'],
-      copyToCacheDirectory: true,
-    });
-
-    if (pickerResult.canceled) {
-      return null;
-    }
-
-    const asset = pickerResult.assets?.[0];
-    if (!asset || !asset.uri) {
+    let rawContent = '';
+    if (Platform.OS === 'web') {
       throw new Error('FILE_READ_FAILED');
+    } else {
+      const localFileShare = NativeModules.LocalFileShare;
+      if (!localFileShare) {
+        throw new Error('FILE_READ_FAILED');
+      }
+      const pickerResult = await localFileShare.pickCsvFile();
+      if (!pickerResult) {
+        return null;
+      }
+      rawContent = pickerResult.content;
     }
-
-    const rawContent = await FileSystem.readAsStringAsync(asset.uri, {
-      encoding: FileSystem.EncodingType.UTF8,
-    });
 
     if (!rawContent || !rawContent.trim()) {
       throw new Error('EMPTY_FILE');
@@ -178,6 +244,7 @@ export const csvService = {
     const firstLineCols = parseCSVLine(lines[0], delimiter).map((c) => c.toLowerCase());
     let nameIdx = -1;
     let typeIdx = -1;
+    let priceIdx = -1;
     let startRow = 0;
 
     firstLineCols.forEach((col, idx) => {
@@ -186,6 +253,9 @@ export const csvService = {
       }
       if (['type', 'categorie', 'category', 'rayon', 'famille'].includes(col)) {
         typeIdx = idx;
+      }
+      if (['averageprice', 'average_price', 'price', 'prix', 'prix_moyen', 'prix moyen'].includes(col)) {
+        priceIdx = idx;
       }
     });
 
@@ -207,11 +277,15 @@ export const csvService = {
       const cols = parseCSVLine(lines[i], delimiter);
       const name = cols[nameIdx];
       const type = cols[typeIdx] || 'Autres';
+      const rawPrice = priceIdx !== -1 ? cols[priceIdx] : undefined;
+      const hasPrice = rawPrice !== undefined && rawPrice !== '';
 
       if (name && name.trim()) {
         productsToImport.push({
           name: name.trim(),
           type: type.trim() || 'Autres',
+          averagePrice: hasPrice ? parsePrice(rawPrice) : 0,
+          hasPrice,
         });
       }
     }

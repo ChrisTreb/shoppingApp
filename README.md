@@ -3,7 +3,7 @@
 > **Votre compagnon intelligent de listes de courses sur mobile.**  
 > Site officiel : [https://christreb.github.io/Listahan-website/](https://christreb.github.io/Listahan-website/)
 
-Application mobile **React Native** développée avec **Expo SDK 58** (compatible **Expo Go**), utilisant une base de données locale **SQLite** embarquée pour un fonctionnement 100 % hors-ligne, fluide et sécurisé.
+Application mobile **React Native CLI** (`0.88.1`, Nouvelle Architecture activée) compilable **100 % en local** sur Android (sans Expo ni service cloud EAS), utilisant une base de données locale **SQLite** embarquée pour un fonctionnement hors-ligne, fluide et rétrocompatible avec les données existantes.
 
 ---
 
@@ -19,11 +19,12 @@ Application mobile **React Native** développée avec **Expo SDK 58** (compatibl
   - [Stack technologique](#stack-technologique)
   - [Structure du projet](#structure-du-projet)
   - [Modèle de données (SQLite)](#modèle-de-données-sqlite)
-  - [Optimisations de performance appliquées](#optimisations-de-performance-appliquées)
-- [Guide de Démarrage & Déploiement](#-guide-de-démarrage--déploiement)
+  - [Optimisations & compatibilité appliquées](#optimisations--compatibilité-appliquées)
+- [Guide de Démarrage & Déploiement Local](#-guide-de-démarrage--déploiement-local)
   - [Prérequis](#prérequis)
   - [Installation](#installation)
   - [Lancer en développement (Metro)](#lancer-en-développement-metro)
+  - [Générer un APK / AAB Android en local](#générer-un-apk--aab-android-en-local)
   - [Compiler avec Android Studio](#compiler-avec-android-studio)
 - [Scripts npm disponibles](#-scripts-npm-disponibles)
 
@@ -47,14 +48,15 @@ Application mobile **React Native** développée avec **Expo SDK 58** (compatibl
 ### 3. Tableau de bord & Historique (Dashboard)
 * **Gestion des listes sauvegardées** : Consultation de toutes les listes créées avec date de création et nombre d'articles.
 * **Bascule de liste active** : Activez n'importe quelle ancienne liste en un seul clic grâce à une transaction atomique.
-* **Consultation du contenu** : Modal d'inspection détaillée du contenu de chaque liste archivée.
+* **Consultation & export d'une liste** : Modal d'inspection détaillée du contenu de chaque liste archivée avec bouton de partage/export CSV direct.
 * **Zone de danger sécurisée** : Purge et réinitialisation séparée du catalogue produit ou de l'historique des listes.
 
 ### 4. Import & Export CSV
 * **Export Catalog** : Génération et partage d'un fichier `shopping_catalog_YYYY-MM-DD.csv` conforme RFC 4180.
-* **Export List** : Exportation de la liste active courante (`shopping_[nom]_YYYY-MM-DD.csv`) pour partage par message, email ou tableur.
+* **Export List** : Exportation de la liste active courante (`shopping_[nom]_YYYY-MM-DD.csv`) ou d'une liste archivée depuis sa modale d'aperçu.
+* **Export History** : Exportation complète de l'historique de toutes les listes de courses sauvegardées (`shopping_history_YYYY-MM-DD.csv`) avec colonnes `listId`, `listName`, `createdAt`, `isActive`, `productName`, `category`.
 * **Import CSV intelligent** :
-  * Détection automatique du délimiteur (virgule `,` ou point-virgule `;` standard Excel FR).
+  * Détection automatique du délimiteur (virgule `,` ou point-virgule `;` standard Excel FR) et suppression éventuelle du BOM UTF-8.
   * Reconnaissance automatique des en-têtes (`name`, `nom`, `produit` / `type`, `catégorie`, etc.).
   * Traitement par lots sans doublons (mise à jour si existant, création sinon).
 
@@ -76,28 +78,33 @@ Application mobile **React Native** développée avec **Expo SDK 58** (compatibl
 
 | Composant | Technologie / Version | Rôle |
 | :--- | :--- | :--- |
-| **Runtime Mobile** | React Native `0.88.1` | Moteur applicatif natif multiplateforme |
+| **Runtime Mobile** | React Native `0.88.1` | Moteur applicatif natif (Nouvelle Architecture & Hermes) |
+| **CLI & Bundler** | `@react-native-community/cli` `^21.1.2` / Metro | Outillage React Native CLI pur, build et bundling local |
 | **UI Framework** | React `19.3.0` | Rendu déclaratif par composants fonctionnels et Hooks |
-| **Framework & Outils** | Expo SDK `58.0.26` | Écosystème mobile, support Expo Go et bundling Hermes |
-| **Base de Données** | `expo-sqlite` `~58.0.18` | SQLite embarqué natif avec mode WAL activé |
+| **Base de Données** | Module natif `LocalSQLiteModule` (`SQLiteDatabase` Android) | SQLite synchrone embarqué avec mode WAL et chemin compatible (`filesDir/SQLite/db.db`) |
+| **Fichiers & Partage** | Module natif `LocalFileShareModule` (`FileProvider` & SAF) | Export/partage CSV et sélection de fichiers via `ACTION_OPEN_DOCUMENT` |
 | **Navigation** | `@react-navigation/bottom-tabs` `^7.22.0` | Navigation par onglets inférieurs React Navigation v7 |
-| **Interface Système** | `expo-navigation-bar` | Contrôle immersif et masquage de la barre système Android |
-| **Système de Fichiers** | `expo-file-system` / `expo-sharing` | Manipulation de fichiers locaux et partage natif |
-| **Sélecteur de Fichiers**| `expo-document-picker` | Sélection de fichiers CSV pour l'importation |
-| **Icônes** | `@expo/vector-icons` (`Ionicons`) | Iconographie vectorielle fluide et légère |
+| **Interface Système** | `WindowInsetsControllerCompat` (`MainActivity.kt`) | Masquage immersif natif de la barre de navigation Android |
+| **Icônes** | `@react-native-vector-icons/ionicons` `^14.0.2` | Iconographie vectorielle Ionicons |
 
 ### Structure du projet
 
 ```
 shoppingApp/
-├── assets/                  # Icônes de l'application, adaptive icons et splash screen
-├── android/                 # Projet natif Android Studio (Gradle, Manifest, wrapper)
+├── android/                 # Projet natif Android (Gradle, Manifest, Kotlin)
+│   └── app/src/main/java/com/soysauce/shoppingapp/
+│       ├── LocalAppPackage.kt       # Enregistrement des modules natifs locaux
+│       ├── LocalFileShareModule.kt  # Partage via FileProvider & sélecteur CSV
+│       ├── LocalSQLiteModule.kt     # Pont SQLite synchrone compatible db.db
+│       ├── MainActivity.kt          # Activité principale & barre système immersive
+│       └── MainApplication.kt       # Point d'entrée ReactHost / PackageList
+├── assets/                  # Icônes de l'application (icon, adaptive-icon, favicon)
 ├── components/              # Composants réutilisables optimisés
 │   ├── SearchBar.jsx        # Barre de recherche avec détection d'effacement
 │   └── TypePicker.jsx       # Sélecteur modal de catégories avec icônes visuelles
 ├── database/                # Gestion de la persistance locale
 │   ├── functions/
-│   │   └── DatabaseConnect.jsx  # Singleton DB, service métier dbService et migrations
+│   │   └── DatabaseConnect.jsx  # Adaptateur SQLite natif, service dbService & migrations
 │   └── seedData.js          # Jeu de données initial de 40 articles supermarché
 ├── img/                     # Ressources graphiques et illustrations
 │   ├── home/                # Illustration d'état vide (cat.png)
@@ -116,8 +123,11 @@ shoppingApp/
 ├── variables/               # Constantes globales
 │   ├── theme.js             # Design tokens (palette de couleurs, bordures)
 │   └── Types.jsx            # Nomenclature des 9 catégories de produits
-├── App.js                   # Point d'entrée de l'application & initialisation DB
-├── app.json                 # Configuration Expo et plugins natifs
+├── App.js                   # Composant racine & initialisation DB
+├── index.js                 # Point d'entrée AppRegistry React Native
+├── app.json                 # Nom et configuration de l'application
+├── babel.config.js          # Preset Babel React Native
+├── metro.config.js          # Configuration Metro Bundler
 └── package.json             # Dépendances unifiées npm
 ```
 
@@ -133,9 +143,11 @@ CREATE TABLE IF NOT EXISTS products (
   type VARCHAR(50) NOT NULL,
   inCurrentList INTEGER DEFAULT 0,
   lastOrder TIMESTAMP,
-  numOrdered INTEGER DEFAULT 0
+  numOrdered INTEGER DEFAULT 0,
+  averagePrice REAL DEFAULT 0
 );
 ```
+*(Lors d'une mise à jour depuis une version antérieure, une migration automatique via `PRAGMA table_info(products)` ajoute la colonne `averagePrice` sans perte de données.)*
 
 #### Table `productsLists`
 ```sql
@@ -148,26 +160,27 @@ CREATE TABLE IF NOT EXISTS productsLists (
 );
 ```
 
-### Optimisations de performance appliquées
+### Optimisations & compatibilité appliquées
 
-1. **Requêtes préparées & sécurité SQL** : Toutes les opérations utilisent des requêtes préparées avec paramètres positionnels (`?`), éliminant tout risque d'injection SQL et protégeant l'application contre les plantages sur les apostrophes (ex : *"Jus d'orange"*).
-2. **Transactions atomiques (ACID)** : Les opérations multi-tables (activation d'une liste, création de liste, import par lots) sont exécutées dans des blocs `withTransactionSync()` uniques.
-3. **Write-Ahead Logging (WAL)** : La directive `PRAGMA journal_mode = WAL;` est activée pour accélérer les opérations d'écriture et de lecture concurrentes.
-4. **Feuilles de style statiques** : Tous les `StyleSheet.create()` sont déclarés hors des fonctions de composants, évitant la réallocation d'objets à chaque cycle de rendu.
-5. **Mémoïsation FlatList (60 FPS)** :
+1. **Rétrocompatibilité SQLite** : `LocalSQLiteModule` ouvre la base directement dans `<filesDir>/SQLite/db.db`, assurant la conservation des listes et produits existants issus des versions précédentes.
+2. **Requêtes préparées & sécurité SQL** : Toutes les opérations utilisent des requêtes préparées avec paramètres positionnels (`?`), éliminant tout risque d'injection SQL et protégeant l'application contre les plantages sur les apostrophes (ex : *"Jus d'orange"*).
+3. **Transactions atomiques (ACID)** : Les opérations multi-tables (activation d'une liste, création de liste, import par lots) sont exécutées dans des blocs `withTransactionSync()` uniques.
+4. **Write-Ahead Logging (WAL)** : Le mode WAL est activé à l'ouverture de la base pour accélérer les opérations d'écriture et de lecture concurrentes.
+5. **Feuilles de style statiques** : Tous les `StyleSheet.create()` sont déclarés hors des fonctions de composants, évitant la réallocation d'objets à chaque cycle de rendu.
+6. **Mémoïsation FlatList (60 FPS)** :
    * Items encapsulés dans `React.memo` pour prévenir les re-rendus intempestifs.
    * Callbacks stabilisés avec `useCallback`.
    * Paramètres FlatList optimisés : `initialNumToRender={15}`, `maxToRenderPerBatch={10}`, `windowSize={5}`, `removeClippedSubviews={true}`.
-6. **Moteur JS Hermes** : Bundling optimisé en bytecode avec temps de démarrage instantané.
+7. **Moteur JS Hermes & R8** : Bundling optimisé en bytecode Hermes et minification R8 en release.
 
 ---
 
-## 🚀 Guide de Démarrage & Déploiement
+## 🚀 Guide de Démarrage & Déploiement Local
 
 ### Prérequis
-* [Node.js](https://nodejs.org/) (version 18 ou supérieure recommandée).
+* [Node.js](https://nodejs.org/) (version 22.13+ recommandée, conforme à React Native `0.88.1`).
 * Gestionnaire de paquets **npm** (inclus avec Node.js).
-* [Android Studio](https://developer.android.com/studio) configuré avec le SDK Android (API 34+) pour le build natif.
+* **JDK 17+** et [Android Studio](https://developer.android.com/studio) configuré avec le SDK Android (API 34+, Build Tools 37, NDK 27) pour les builds natifs locaux.
 
 ### Installation
 Clonez le dépôt puis installez les dépendances :
@@ -176,32 +189,48 @@ npm install
 ```
 
 ### Lancer en développement (Metro)
-Pour démarrer le bundler Expo Metro :
+Démarrez le bundler Metro :
 ```bash
 npm start
 ```
-Vous pouvez ensuite appuyer sur `a` dans le terminal pour ouvrir sur un émulateur Android connecté, ou scanner le QR code avec l'application Expo Go.
+Dans un autre terminal (avec un appareil Android en débogage USB ou un émulateur actif) :
+```bash
+npm run android
+```
+
+### Générer un APK / AAB Android en local
+Pour compiler l'APK release sans passer par le cloud :
+```bash
+npm run build:android
+```
+Ou directement avec Gradle depuis le dossier `android/` :
+```bash
+cd android
+./gradlew assembleRelease   # Sur Windows PowerShell : .\gradlew.bat assembleRelease
+```
+L'APK généré se trouve dans :
+`android/app/build/outputs/apk/release/app-release.apk`
+
+Pour générer un Android App Bundle (`.aab`) pour le Play Store :
+```bash
+cd android
+./gradlew bundleRelease     # Sur Windows PowerShell : .\gradlew.bat bundleRelease
+```
+*(Pensez à configurer votre keystore de signature release dans `android/app/build.gradle` avant publication sur le Play Store.)*
 
 ### Compiler avec Android Studio
 1. Ouvrez **Android Studio**.
 2. Cliquez sur **Open** (Ouvrir un projet existant).
-3. Naviguez jusqu'au répertoire du projet et sélectionnez le sous-dossier **`android`** :
-   ```
-   shoppingApp/android
-   ```
+3. Sélectionnez le sous-dossier **`shoppingApp/android`**.
 4. Laissez Gradle synchroniser les dépendances et indexer le projet.
 5. Branchez un appareil Android avec le débogage USB activé ou démarrez un Virtual Device (AVD).
-6. Cliquez sur le bouton vert **Run 'app'** (`Shift + F10`) pour compiler et installer l'APK directement.
+6. Cliquez sur **Run 'app'** (`Shift + F10`) ou utilisez **Build > Generate Signed Bundle / APK**.
 
 ---
 
 ## 📜 Scripts npm disponibles
 
-* `npm start` : Démarre le serveur de développement Expo Metro.
-* `npm run android` : Compile et exécute directement l'application sur un terminal/émulateur Android via Expo CLI.
-* `npm run ios` : Lance le build sur simulateur iOS (nécessite macOS et Xcode).
-* `npm run web` : Démarre l'application dans un navigateur web avec le mock SQLite en mémoire.
-* `npx expo export --platform android` : Exporte l'application pour Android.
-* `npx expo prebuild --platform android` : Pré-compile l'application pour Android.
-* `npx expo run:android` : Lance l'application sur un terminal/émulateur Android.
-* `eas build --platform android --profile preview` : Build APK avec EAS
+* `npm start` : Démarre le serveur de développement Metro (`react-native start`).
+* `npm run android` : Compile et exécute l'application sur un appareil/émulateur Android (`react-native run-android`).
+* `npm run ios` : Lance le build sur simulateur iOS (`react-native run-ios`, nécessite macOS et Xcode).
+* `npm run build:android` : Compile l'APK release Android en local (`react-native build-android --mode=release`).

@@ -1,46 +1,4 @@
 {
-  "expo": {
-    "name": "shoppingapp",
-    "slug": "shoppingapp",
-    "version": "1.0.0",
-    "orientation": "portrait",
-    "icon": "./assets/icon.png",
-    "userInterfaceStyle": "automatic",
-    "updates": {
-      "fallbackToCacheTimeout": 0
-    },
-    "assetBundlePatterns": [
-      "**/*"
-    ],
-    "ios": {
-      "supportsTablet": true
-    },
-    "android": {
-      "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#FFFFFF"
-      },
-      "package": "com.soysauce.shoppingapp"
-    },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    },
-    "plugins": [
-      "expo-asset",
-      "expo-font",
-      [
-        "expo-splash-screen",
-        {
-          "image": "./assets/splash.png",
-          "resizeMode": "cover",
-          "backgroundColor": "#ffffff"
-        }
-      ]
-    ],
-    "extra": {
-      "eas": {
-        "projectId": "b0f8b11e-8d3a-46be-b99f-466703fe4efb"
-      }
-    }
-  }
+  "name": "shoppingapp",
+  "displayName": "shoppingapp"
 }

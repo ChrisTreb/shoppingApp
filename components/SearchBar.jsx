@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@react-native-vector-icons/ionicons';
 import { colors } from '../variables/theme';
 
 export default function SearchBar({ value, onChangeText, onClear, placeholder = 'Search product...' }) {

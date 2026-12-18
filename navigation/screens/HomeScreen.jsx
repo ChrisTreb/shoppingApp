@@ -11,13 +11,15 @@ import {
   StatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@react-native-vector-icons/ionicons';
 import { dbService } from '../../database/functions/DatabaseConnect';
 import setImage from '../../lists/functions/GetProductImage';
+import { formatPrice, parsePrice } from '../../lists/functions/PriceUtils';
 import { colors } from '../../variables/theme';
 
 // Memoized item for the main shopping list
 const HomeProductItem = React.memo(({ item, onAddToCart }) => {
+  const price = parsePrice(item.averagePrice);
   return (
     <TouchableOpacity
       onPress={() => onAddToCart(item)}
@@ -28,6 +30,9 @@ const HomeProductItem = React.memo(({ item, onAddToCart }) => {
       <Text style={styles.title} numberOfLines={1}>
         {item.name}
       </Text>
+      {price > 0 && (
+        <Text style={styles.itemPrice}>{formatPrice(price)}</Text>
+      )}
       <Ionicons
         name="radio-button-off-outline"
         size={22}
@@ -148,6 +153,23 @@ export default function HomeScreen({ navigation }) {
 
   const hasItems = currentList && products.length > 0;
 
+  const cartEstimate = useMemo(() => {
+    let total = 0;
+    let pricedCount = 0;
+    products.forEach((p) => {
+      const price = parsePrice(p.averagePrice);
+      if (price > 0) {
+        pricedCount++;
+        total += price;
+      }
+    });
+    return {
+      total: Math.round(total * 100) / 100,
+      pricedCount,
+      totalCount: products.length,
+    };
+  }, [products]);
+
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primary} />
@@ -162,6 +184,18 @@ export default function HomeScreen({ navigation }) {
             <Text style={styles.listDateText}>Created on {currentList.createdAt}</Text>
           ) : null}
         </View>
+
+        {hasItems && (
+          <View style={styles.estimateBadge}>
+            <Ionicons name="cart-outline" size={14} color={colors.primaryDark} />
+            <Text style={styles.estimateBadgeText}>{formatPrice(cartEstimate.total)}</Text>
+            {cartEstimate.pricedCount < cartEstimate.totalCount && (
+              <Text style={styles.estimateSubText}>
+                ({cartEstimate.pricedCount}/{cartEstimate.totalCount})
+              </Text>
+            )}
+          </View>
+        )}
 
         {currentList ? (
           <TouchableOpacity
@@ -341,6 +375,34 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 16,
     fontWeight: '500',
+  },
+  itemPrice: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.primaryDark,
+    marginLeft: 8,
+  },
+  estimateBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginLeft: 8,
+  },
+  estimateBadgeText: {
+    fontSize: 13,
+    fontWeight: 'bold',
+    color: colors.primaryDark,
+    marginLeft: 4,
+  },
+  estimateSubText: {
+    fontSize: 11,
+    color: colors.textSecondary,
+    marginLeft: 4,
   },
   productImg: {
     width: 38,

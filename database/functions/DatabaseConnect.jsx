@@ -1,6 +1,41 @@
-import * as SQLite from "expo-sqlite";
-import { Platform } from "react-native";
+import { NativeModules, Platform } from "react-native";
 import { DEFAULT_PRODUCTS } from "../seedData";
+import getProductsFromList from "../../lists/functions/GetProductsFromList";
+import { parsePrice } from "../../lists/functions/PriceUtils";
+
+const DB_NAME = "db.db";
+
+function createNativeSQLiteAdapter() {
+  const nativeSQLite = NativeModules.LocalSQLite;
+  if (!nativeSQLite) {
+    throw new Error("LocalSQLite native module is not available.");
+  }
+
+  return {
+    execSync(sql) {
+      nativeSQLite.execSync(DB_NAME, sql);
+    },
+    runSync(sql, params = []) {
+      return nativeSQLite.runSync(DB_NAME, sql, JSON.stringify(params));
+    },
+    getAllSync(sql, params = []) {
+      return nativeSQLite.getAllSync(DB_NAME, sql, JSON.stringify(params));
+    },
+    getFirstSync(sql, params = []) {
+      return nativeSQLite.getFirstSync(DB_NAME, sql, JSON.stringify(params));
+    },
+    withTransactionSync(cb) {
+      nativeSQLite.beginTransactionSync(DB_NAME);
+      try {
+        const result = cb();
+        nativeSQLite.setTransactionSuccessfulSync(DB_NAME);
+        return result;
+      } finally {
+        nativeSQLite.endTransactionSync(DB_NAME);
+      }
+    },
+  };
+}
 
 // Web fallback mock storage in memory
 class WebStorageMock {
@@ -13,6 +48,7 @@ class WebStorageMock {
       inCurrentList: p.inCurrentList,
       lastOrder: today,
       numOrdered: 0,
+      averagePrice: parsePrice(p.averagePrice),
     }));
     this.nextProductId = this.products.length + 1;
 
@@ -46,15 +82,44 @@ class WebStorageMock {
     }
     if (sql.includes("INSERT INTO products")) {
       const id = this.nextProductId++;
+      const isDirectInsert = sql.includes("VALUES (?, ?, ?, 0, 0, ?)");
       this.products.push({
         id,
         name: params[0],
         type: params[1],
         lastOrder: params[2],
-        inCurrentList: params[3] ?? 0,
+        inCurrentList: isDirectInsert ? 0 : (params[3] ?? 0),
         numOrdered: 0,
+        averagePrice: parsePrice(isDirectInsert ? params[3] : params[4]),
       });
       return { changes: 1, lastInsertRowId: id };
+    }
+    if (sql.includes("UPDATE productsLists SET products = ? WHERE currentList = 1")) {
+      this.lists.forEach((l) => {
+        if (l.currentList === 1) l.products = params[0];
+      });
+      return { changes: 1 };
+    }
+    if (sql.includes("UPDATE products SET averagePrice = ? WHERE id = ?")) {
+      this.products.forEach((p) => {
+        if (p.id === params[1]) p.averagePrice = parsePrice(params[0]);
+      });
+      return { changes: 1 };
+    }
+    if (sql.includes("UPDATE products SET type = ?, averagePrice = ? WHERE id = ?")) {
+      this.products.forEach((p) => {
+        if (p.id === params[2]) {
+          p.type = params[0];
+          p.averagePrice = parsePrice(params[1]);
+        }
+      });
+      return { changes: 1 };
+    }
+    if (sql.includes("UPDATE products SET type = ? WHERE id = ?")) {
+      this.products.forEach((p) => {
+        if (p.id === params[1]) p.type = params[0];
+      });
+      return { changes: 1 };
     }
     if (sql.includes("UPDATE productsLists SET currentList = 0")) {
       this.lists.forEach((l) => (l.currentList = 0));
@@ -96,8 +161,19 @@ class WebStorageMock {
   }
 
   getAllSync(sql, params = []) {
+    if (sql.includes("PRAGMA table_info(products)")) {
+      return [
+        { name: "id" },
+        { name: "name" },
+        { name: "type" },
+        { name: "inCurrentList" },
+        { name: "lastOrder" },
+        { name: "numOrdered" },
+        { name: "averagePrice" },
+      ];
+    }
     if (sql.includes("FROM productsLists")) {
-      return [...this.lists];
+      return [...this.lists].sort((a, b) => b.id - a.id);
     }
     if (sql.includes("FROM products WHERE inCurrentList = 1")) {
       return this.products
@@ -125,6 +201,10 @@ class WebStorageMock {
     if (sql.includes("FROM productsLists WHERE currentList = 1")) {
       return this.lists.find((l) => l.currentList === 1) || null;
     }
+    if (sql.includes("LOWER(name) = LOWER(?)")) {
+      const query = String(params[0] || "").toLowerCase();
+      return this.products.find((p) => (p.name || "").toLowerCase() === query) || null;
+    }
     return null;
   }
 
@@ -146,7 +226,8 @@ function ensureTablesAndSeed(db) {
         type VARCHAR(50) NOT NULL,
         inCurrentList INTEGER DEFAULT 0,
         lastOrder TIMESTAMP,
-        numOrdered INTEGER DEFAULT 0
+        numOrdered INTEGER DEFAULT 0,
+        averagePrice REAL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS productsLists (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -157,6 +238,14 @@ function ensureTablesAndSeed(db) {
       );
     `);
 
+    // Migrate existing phone databases created before averagePrice existed
+    const productColumns = db.getAllSync("PRAGMA table_info(products)");
+    const hasAveragePrice = productColumns.some((col) => col.name === "averagePrice");
+    if (!hasAveragePrice) {
+      db.execSync("ALTER TABLE products ADD COLUMN averagePrice REAL DEFAULT 0;");
+      db.runSync("UPDATE products SET averagePrice = 0 WHERE averagePrice IS NULL");
+    }
+
     // Check if products table is empty to seed initial supermarket catalog
     const countRow = db.getFirstSync("SELECT COUNT(*) as count FROM products");
     const count = countRow ? countRow.count : 0;
@@ -166,8 +255,8 @@ function ensureTablesAndSeed(db) {
         // Seed default supermarket catalog
         DEFAULT_PRODUCTS.forEach((p) => {
           db.runSync(
-            "INSERT INTO products (name, type, lastOrder, inCurrentList, numOrdered) VALUES (?, ?, ?, ?, 0)",
-            [p.name, p.type, today, p.inCurrentList]
+            "INSERT INTO products (name, type, lastOrder, inCurrentList, numOrdered, averagePrice) VALUES (?, ?, ?, ?, 0, ?)",
+            [p.name, p.type, today, p.inCurrentList, parsePrice(p.averagePrice)]
           );
         });
 
@@ -193,7 +282,7 @@ export function getDatabase() {
       dbInstance = new WebStorageMock();
       isInitialized = true;
     } else {
-      dbInstance = SQLite.openDatabaseSync("db.db");
+      dbInstance = createNativeSQLiteAdapter();
       try {
         dbInstance.execSync("PRAGMA journal_mode = WAL;");
       } catch (e) {
@@ -249,7 +338,11 @@ export const dbService = {
       return db.getFirstSync("SELECT * FROM productsLists WHERE currentList = 1 LIMIT 1");
     } catch (err) {
       console.error("dbService.getCurrentList error:", err);
-      return null;
+      if (sql.includes("LOWER(name) = LOWER(?)")) {
+      const query = String(params[0] || "").toLowerCase();
+      return this.products.find((p) => (p.name || "").toLowerCase() === query) || null;
+    }
+    return null;
     }
   },
 
@@ -265,18 +358,110 @@ export const dbService = {
   },
 
   // Insert a new product
-  insertProduct(name, type) {
+  insertProduct(name, type, averagePrice = 0) {
     const db = getDatabase();
     const today = new Date().toISOString().slice(0, 10);
+    const normalizedPrice = parsePrice(averagePrice);
     try {
       return db.runSync(
-        "INSERT INTO products (name, type, lastOrder, inCurrentList, numOrdered) VALUES (?, ?, ?, 0, 0)",
-        [name.trim(), type.trim(), today]
+        "INSERT INTO products (name, type, lastOrder, inCurrentList, numOrdered, averagePrice) VALUES (?, ?, ?, 0, 0, ?)",
+        [name.trim(), type.trim(), today, normalizedPrice]
       );
     } catch (err) {
       console.error("dbService.insertProduct error:", err);
       throw err;
     }
+  },
+
+  // Update a product's average price and keep active list snapshot in sync
+  updateProductPrice(id, averagePrice) {
+    const db = getDatabase();
+    const normalizedPrice = parsePrice(averagePrice);
+    try {
+      return db.withTransactionSync(() => {
+        db.runSync("UPDATE products SET averagePrice = ? WHERE id = ?", [normalizedPrice, id]);
+
+        const currentList = db.getFirstSync("SELECT * FROM productsLists WHERE currentList = 1 LIMIT 1");
+        if (currentList && currentList.products) {
+          try {
+            const raw = currentList.products.trim();
+            const productsArr = raw.startsWith("[") ? JSON.parse(raw) : JSON.parse(`[${raw}]`);
+            let changed = false;
+            const updatedArr = productsArr.map((p) => {
+              if (p.id === id) {
+                changed = true;
+                return { ...p, averagePrice: normalizedPrice };
+              }
+              return p;
+            });
+            if (changed) {
+              db.runSync("UPDATE productsLists SET products = ? WHERE currentList = 1", [JSON.stringify(updatedArr)]);
+            }
+          } catch (e) {
+            // ignore JSON parse error
+          }
+        }
+        return normalizedPrice;
+      });
+    } catch (err) {
+      console.error("dbService.updateProductPrice error:", err);
+      throw err;
+    }
+  },
+
+  // Enrich parsed list items with live catalog averagePrice (for existing/archived lists)
+  enrichListProducts(rawProducts, catalogProducts = null) {
+    const items = getProductsFromList(rawProducts);
+    if (items.length === 0) return [];
+
+    const catalog = catalogProducts || this.getProducts();
+    const priceById = new Map();
+    const priceByName = new Map();
+
+    catalog.forEach((p) => {
+      const price = parsePrice(p.averagePrice);
+      if (p.id !== undefined && p.id !== null) {
+        priceById.set(p.id, price);
+      }
+      if (p.name) {
+        priceByName.set(p.name.trim().toLowerCase(), price);
+      }
+    });
+
+    return items.map((item) => {
+      let resolvedPrice = parsePrice(item.averagePrice);
+      if (item.id !== undefined && item.id !== null && priceById.has(item.id)) {
+        resolvedPrice = priceById.get(item.id);
+      } else if (item.name && priceByName.has(item.name.trim().toLowerCase())) {
+        resolvedPrice = priceByName.get(item.name.trim().toLowerCase());
+      }
+      return {
+        ...item,
+        averagePrice: resolvedPrice,
+      };
+    });
+  },
+
+  // Compute cart total estimation for any list (active or archived)
+  estimateListCart(rawProducts, catalogProducts = null) {
+    const enrichedItems = this.enrichListProducts(rawProducts, catalogProducts);
+    let total = 0;
+    let pricedCount = 0;
+
+    enrichedItems.forEach((item) => {
+      const price = parsePrice(item.averagePrice);
+      if (price > 0) {
+        pricedCount++;
+        total += price;
+      }
+    });
+
+    return {
+      total: Math.round(total * 100) / 100,
+      pricedCount,
+      totalCount: enrichedItems.length,
+      items: enrichedItems,
+    };
   },
 
   // Delete product by ID (safe from SQL injection)
@@ -440,15 +625,22 @@ export const dbService = {
           );
 
           if (existing) {
-            db.runSync(
-              "UPDATE products SET type = ? WHERE id = ?",
-              [type, existing.id]
-            );
+            if (item.hasPrice) {
+              db.runSync(
+                "UPDATE products SET type = ?, averagePrice = ? WHERE id = ?",
+                [type, parsePrice(item.averagePrice), existing.id]
+              );
+            } else {
+              db.runSync(
+                "UPDATE products SET type = ? WHERE id = ?",
+                [type, existing.id]
+              );
+            }
             updated++;
           } else {
             db.runSync(
-              "INSERT INTO products (name, type, lastOrder, inCurrentList, numOrdered) VALUES (?, ?, ?, 0, 0)",
-              [name, type, today]
+              "INSERT INTO products (name, type, lastOrder, inCurrentList, numOrdered, averagePrice) VALUES (?, ?, ?, 0, 0, ?)",
+              [name, type, today, parsePrice(item.averagePrice)]
             );
             inserted++;
           }

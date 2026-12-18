@@ -16,16 +16,18 @@ import {
   Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@react-native-vector-icons/ionicons';
 import { dbService } from '../../database/functions/DatabaseConnect';
 import setImage from '../../lists/functions/GetProductImage';
+import { formatPrice, parsePrice } from '../../lists/functions/PriceUtils';
 import { colors } from '../../variables/theme';
 import SearchBar from '../../components/SearchBar';
 import TypePicker from '../../components/TypePicker';
 
 // Memoized item row
-const ProductRow = React.memo(({ item, onAddToList, onDeletePrompt }) => {
+const ProductRow = React.memo(({ item, onAddToList, onDeletePrompt, onEditPrice }) => {
   const isInList = item.inCurrentList === 1;
+  const price = parsePrice(item.averagePrice);
 
   return (
     <TouchableOpacity
@@ -56,6 +58,17 @@ const ProductRow = React.memo(({ item, onAddToList, onDeletePrompt }) => {
         </Text>
       </View>
 
+      <TouchableOpacity
+        style={[styles.pricePill, price > 0 && styles.pricePillSet]}
+        onPress={() => onEditPrice(item)}
+        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+        activeOpacity={0.75}
+      >
+        <Text style={[styles.pricePillText, price > 0 && styles.pricePillTextSet]}>
+          {price > 0 ? formatPrice(price) : '+ €'}
+        </Text>
+      </TouchableOpacity>
+
       {isInList && (
         <Ionicons
           style={styles.iconListCheck}
@@ -77,7 +90,10 @@ export default function ProductsScreen({ navigation }) {
   // Form states
   const [nameForm, setNameForm] = useState('');
   const [typeForm, setTypeForm] = useState('');
+  const [priceForm, setPriceForm] = useState('');
   const [nameListForm, setNameListForm] = useState('');
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [editPriceForm, setEditPriceForm] = useState('');
 
   // Toast notification state
   const [toastMessage, setToastMessage] = useState('');
@@ -146,14 +162,37 @@ export default function ProductsScreen({ navigation }) {
     }
 
     try {
-      dbService.insertProduct(nameForm.trim(), typeForm.trim());
+      dbService.insertProduct(nameForm.trim(), typeForm.trim(), priceForm);
       setNameForm('');
       setTypeForm('');
+      setPriceForm('');
       setSearch('');
       setModalVisible(false);
       loadData();
     } catch (err) {
       Alert.alert("Error", "Could not save product. Please try again.");
+    }
+  };
+
+  // Open average price editor for an existing product
+  const handleOpenEditPrice = useCallback((item) => {
+    const currentPrice = parsePrice(item.averagePrice);
+    setEditingProduct(item);
+    setEditPriceForm(currentPrice > 0 ? currentPrice.toFixed(2) : '');
+  }, []);
+
+  // Save updated average price
+  const handleSaveEditPrice = () => {
+    if (!editingProduct) return;
+    try {
+      const savedPrice = dbService.updateProductPrice(editingProduct.id, editPriceForm);
+      const productName = editingProduct.name;
+      setEditingProduct(null);
+      setEditPriceForm('');
+      loadData();
+      showToast(`${productName} : ${formatPrice(savedPrice)}`);
+    } catch (err) {
+      Alert.alert("Error", "Could not update product price.");
     }
   };
 
@@ -242,9 +281,10 @@ export default function ProductsScreen({ navigation }) {
         item={item}
         onAddToList={handleAddToList}
         onDeletePrompt={promptDeleteProduct}
+        onEditPrice={handleOpenEditPrice}
       />
     ),
-    [handleAddToList, promptDeleteProduct]
+    [handleAddToList, promptDeleteProduct, handleOpenEditPrice]
   );
 
   const keyExtractor = useCallback((item) => item.id.toString(), []);
@@ -359,6 +399,15 @@ export default function ProductsScreen({ navigation }) {
                   onSelect={setTypeForm}
                 />
 
+                <TextInput
+                  style={styles.input}
+                  placeholder="Average price € (optional, e.g., 2.50)"
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType="decimal-pad"
+                  value={priceForm}
+                  onChangeText={setPriceForm}
+                />
+
                 <TouchableOpacity
                   style={styles.actionButton}
                   onPress={handleInsertProduct}
@@ -398,6 +447,56 @@ export default function ProductsScreen({ navigation }) {
                 </TouchableOpacity>
               </View>
             </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Edit Average Price Modal */}
+      <Modal
+        animationType="fade"
+        transparent={true}
+        visible={!!editingProduct}
+        onRequestClose={() => setEditingProduct(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.priceModalCard}>
+            <View style={styles.modalHeader}>
+              <View style={styles.priceModalHeaderInfo}>
+                <Text style={styles.modalMainTitle} numberOfLines={1}>
+                  {editingProduct?.name}
+                </Text>
+                <Text style={styles.priceModalSubtitle}>Average unit price (€)</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setEditingProduct(null)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Ionicons name="close" size={26} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <TextInput
+              style={styles.input}
+              placeholder="0.00"
+              placeholderTextColor={colors.textMuted}
+              keyboardType="decimal-pad"
+              autoFocus={true}
+              value={editPriceForm}
+              onChangeText={setEditPriceForm}
+              onSubmitEditing={handleSaveEditPrice}
+            />
+
+            <TouchableOpacity
+              style={styles.actionButton}
+              onPress={handleSaveEditPrice}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="pricetag-outline" size={18} color="#ffffff" style={styles.btnIcon} />
+              <Text style={styles.actionButtonText}>Save Price</Text>
+            </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -469,6 +568,48 @@ const styles = StyleSheet.create({
   },
   iconListCheck: {
     marginLeft: 8,
+  },
+  pricePill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginLeft: 8,
+  },
+  pricePillSet: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
+  },
+  pricePillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  pricePillTextSet: {
+    color: colors.primaryDark,
+  },
+  priceModalCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    padding: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  priceModalHeaderInfo: {
+    flex: 1,
+    marginRight: 10,
+  },
+  priceModalSubtitle: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    marginTop: 2,
   },
   fab: {
     position: 'absolute',
